@@ -4,6 +4,7 @@ Full ticker list (stocks, ETFs, etc.) from nasdaqtraded.txt.
 Covers NASDAQ, NYSE, AMEX. No API key required.
 """
 import os
+import sys
 import pickle
 import tkinter as tk
 from datetime import datetime, date
@@ -15,10 +16,21 @@ NASDAQ_TRADED_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.tx
 
 def get_stock_list(use_cache=True):
     """Build ticker list from NASDAQ Trader nasdaqtraded.txt.
-    Set use_cache=False to always fetch fresh from NASDAQ."""
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    os.makedirs(script_dir, exist_ok=True)
-    cache_file = os.path.join(script_dir, "tickers_cache.pkl")
+    Set use_cache=False to always fetch fresh from NASDAQ.
+
+    For frozen apps (PyInstaller exe), store the cache in a stable,
+    user‑writable location (APPDATA\\Options Dashboard) so the list
+    persists between runs. For normal scripts, keep using this file's
+    directory.
+    """
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("APPDATA", os.path.expanduser("~"))
+        cache_dir = os.path.join(base, "Options Dashboard")
+    else:
+        cache_dir = os.path.dirname(os.path.abspath(__file__))
+
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_file = os.path.join(cache_dir, "tickers_cache.pkl")
 
     if use_cache and os.path.exists(cache_file):
         cache_date = datetime.fromtimestamp(os.path.getmtime(cache_file)).date()
@@ -103,20 +115,38 @@ def get_priority(s, n, query):
         return 4
 
 
-def stock_search(use_cache=True):
+def stock_search(use_cache=True, parent=None):
     """Open ticker search GUI and return selected ticker.
-    Set use_cache=False to always fetch from NASDAQ."""
+
+    Parameters
+    ----------
+    use_cache : bool
+        Set False to always fetch fresh from NASDAQ.
+    parent : tk.Tk | tk.Toplevel | None
+        When called from an already-running Tk app, pass the root window
+        so the search opens as a modal Toplevel instead of creating a
+        second Tk instance (which breaks tkinter event handling).
+    """
     stock_list = get_stock_list(use_cache=use_cache)
     print(f"Loaded {len(stock_list)} symbols")
 
-    root = tk.Tk()
+    # If a parent Tk app is already running, open as a modal Toplevel.
+    # Otherwise create our own Tk root (standalone mode).
+    owns_root = parent is None
+    if owns_root:
+        root = tk.Tk()
+    else:
+        root = tk.Toplevel(parent)
+        root.transient(parent)
+        root.grab_set()
+
     root.title("Ticker Search")
     root.geometry("800x400")
     root.configure(bg="#333333")
 
     selected_ticker = [None]
 
-    entry_var = tk.StringVar()
+    entry_var = tk.StringVar(master=root)
     my_entry = tk.Entry(
         root, textvariable=entry_var, font=("Arial", 12),
         bg="#444444", fg="white", insertbackground="white"
@@ -136,6 +166,13 @@ def stock_search(use_cache=True):
     )
     my_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
     scrollbar.config(command=my_list.yview)
+
+    close_button = tk.Button(
+        root, text="Close", command=lambda: _cancel(),
+        font=("Arial", 9), bg="#555555", fg="white",
+        activebackground="#666666", activeforeground="white",
+    )
+    close_button.place(relx=1.0, y=10, anchor="ne", x=-10)
 
     def update():
         my_list.delete(0, tk.END)
@@ -178,6 +215,24 @@ def stock_search(use_cache=True):
                 symbol = selected.split(" - ")[0]
                 entry_var.set(symbol)
 
+    def _finish(symbol):
+        selected_ticker[0] = symbol
+        print(f"Selected ticker: {symbol}")
+        if owns_root:
+            root.quit()
+            root.destroy()
+        else:
+            root.grab_release()
+            root.destroy()
+
+    def _cancel():
+        if owns_root:
+            root.quit()
+            root.destroy()
+        else:
+            root.grab_release()
+            root.destroy()
+
     def select_ticker():
         if my_list.curselection():
             selected = my_list.get(my_list.curselection())
@@ -185,10 +240,7 @@ def stock_search(use_cache=True):
         else:
             symbol = entry_var.get().strip().upper()
         if symbol:
-            selected_ticker[0] = symbol
-            print(f"Selected ticker: {symbol}")
-            root.quit()
-            root.destroy()
+            _finish(symbol)
         else:
             print("No ticker selected")
 
@@ -215,7 +267,14 @@ def stock_search(use_cache=True):
     )
     run_button.pack(pady=10)
 
-    root.mainloop()
+    root.protocol("WM_DELETE_WINDOW", _cancel)
+    my_entry.focus_set()
+
+    if owns_root:
+        root.mainloop()
+    else:
+        parent.wait_window(root)
+
     return selected_ticker[0]
 
 
